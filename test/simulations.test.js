@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
-import { enregistrerSimulation, etatSimulations, listerSimulations, ouvrirSimulation, renommerSimulation, supprimerSimulation } from "../src/lib/simulations";
-import { effacerSaisies, lienPartage } from "../src/lib/storage";
+import { dupliquerSimulation, enregistrerSimulation, etatSimulations, lienSimulation, listerSimulations, nomPropose, ouvrirSimulation, renommerSimulation, restaurerSimulation, resumeSimulation, supprimerSimulation } from "../src/lib/simulations";
+import { adopterPartage, effacerSaisies, estPartagee, lienPartage, partageModifie, reprendrePartage } from "../src/lib/storage";
 
 // localStorage en mémoire
 function memoire(initial = {}) {
@@ -77,5 +77,81 @@ describe("simulations enregistrées", () => {
     expect(noms("simulateur", memoire({ "tedori:simulations:simulateur": '[null,{"nom":1},{"nom":"ok","saisies":[]}]' }))).toEqual(["ok"]);
     const plein = { ...memoire(), setItem: () => { throw new Error("quota"); } };
     expect(enregistrerSimulation("simulateur", "A", plein)).toBe(false);
+  });
+
+  it("retient la simulation d'où part la saisie, et la voit modifiée quand la saisie change", () => {
+    const base = memoire({ "income-simulator:tjm": "500" });
+    enregistrerSimulation("simulateur", "A", base);
+    expect(etatSimulations("simulateur", base)).toMatchObject({ courante: "A", modifiee: false });
+    base.setItem("income-simulator:tjm", "650");
+    expect(etatSimulations("simulateur", base)).toMatchObject({ courante: "A", modifiee: true, nonEnregistree: true });
+    enregistrerSimulation("simulateur", "A", base); // « Mettre à jour »
+    expect(etatSimulations("simulateur", base)).toMatchObject({ courante: "A", modifiee: false });
+    enregistrerSimulation("simulateur", "B", base);
+    ouvrirSimulation("simulateur", "A", base);
+    expect(etatSimulations("simulateur", base).courante).toBe("A");
+    renommerSimulation("simulateur", "A", "A bis", base);
+    expect(etatSimulations("simulateur", base).courante).toBe("A bis");
+    supprimerSimulation("simulateur", "A bis", base);
+    expect(etatSimulations("simulateur", base).courante).toBeNull();
+  });
+
+  it("traite deux noms qui ne diffèrent que par la casse comme le même", () => {
+    const base = memoire({ "income-simulator:tjm": "500" });
+    enregistrerSimulation("simulateur", "Essai", base);
+    enregistrerSimulation("simulateur", "essai", base);
+    expect(noms("simulateur", base)).toEqual(["essai"]);
+    enregistrerSimulation("simulateur", "Autre", base);
+    expect(renommerSimulation("simulateur", "Autre", "ESSAI", base)).toBe(false);
+    expect(renommerSimulation("simulateur", "essai", "Essai", base)).toBe(true);
+  });
+
+  it("annule une suppression à la même place, et duplique juste après l'original", () => {
+    const base = memoire({ "income-simulator:tjm": "500" });
+    ["A", "B", "C"].forEach(n => enregistrerSimulation("simulateur", n, base));
+    const retire = supprimerSimulation("simulateur", "B", base);
+    expect(retire?.place).toBe(1);
+    expect(restaurerSimulation("simulateur", retire.simulation, retire.place, base)).toBe(true);
+    expect(noms("simulateur", base)).toEqual(["A", "B", "C"]);
+    expect(supprimerSimulation("simulateur", "Z", base)).toBeNull();
+    expect(dupliquerSimulation("simulateur", "A", base)).toBe("A (copie)");
+    expect(dupliquerSimulation("simulateur", "A", base)).toBe("A (copie) (2)");
+    expect(noms("simulateur", base)).toEqual(["A", "A (copie) (2)", "A (copie)", "B", "C"]);
+  });
+
+  it("propose un nom et un résumé tirés de la saisie", () => {
+    expect(nomPropose("simulateur", [], [["jours", "180"], ["tjm", "700"]])).toBe("TJM 700 € · 180 j");
+    expect(nomPropose("simulateur", [{ nom: "tjm 700 € · 180 j", saisies: [] }], [["jours", "180"], ["tjm", "700"]])).toBe("TJM 700 € · 180 j (2)");
+    expect(nomPropose("simulateur", [{ nom: "X", saisies: [] }], [])).toBe("Simulation 2");
+    expect(nomPropose("salaire", [], [["cdiBrut", "45000"]])).toMatch(/^Salaire 45\s000 €$/);
+    expect(resumeSimulation("simulateur", [["jours", "218"], ["tjm", "540"]])).toBe("540 € × 218 j");
+    expect(resumeSimulation("simulateur", [])).toBe("Valeurs de départ");
+  });
+
+  it("donne le lien d'une simulation enregistrée, comme une sauvegarde", () => {
+    const base = memoire({ "income-simulator:tjm": "500" });
+    enregistrerSimulation("simulateur", "A", base);
+    base.setItem("income-simulator:tjm", "900");
+    const lien = lienSimulation("simulateur", "A", "https://exemple.test/", base);
+    expect(lien).toContain("partage=simulateur");
+    expect(lien).toContain("tjm=500");
+    expect(lienSimulation("simulateur", "Z", "https://exemple.test/", base)).toBeNull();
+  });
+});
+
+describe("lien partagé ouvert à part", () => {
+  it("sait si le visiteur l'a modifié, et peut le garder à la place de sa saisie", () => {
+    const local = memoire({ "income-simulator:tjm": "400" });
+    const session = memoire();
+    reprendrePartage("simulateur", "#partage=simulateur&tjm=800", local, session);
+    expect(estPartagee("simulateur", session)).toBe(true);
+    expect(partageModifie("simulateur", local, session)).toBe(false);
+    session.setItem("income-simulator:tjm", "820");
+    expect(partageModifie("simulateur", local, session)).toBe(true);
+    expect(local.getItem("income-simulator:tjm")).toBe("400"); // la saisie du visiteur n'a pas bougé
+    adopterPartage("simulateur", local, session);
+    expect(estPartagee("simulateur", session)).toBe(false);
+    expect(local.getItem("income-simulator:tjm")).toBe("820");
+    expect(partageModifie("simulateur", local, session)).toBe(false);
   });
 });
